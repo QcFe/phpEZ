@@ -485,7 +485,8 @@ trait SoftDelete {
   abstract public function id(): ?int;
 
   #[Index('idx_deleted_at')]
-  protected ?DBDateTime $deleted_at = null;
+  #[OmitEmpty]
+  public protected(set) ?DBDateTime $deleted_at = null;
 
   /**
    * Check whether this instance is soft-deleted.
@@ -758,7 +759,7 @@ abstract class Model extends Obj {
       $joins = static::processTabTpls($joins);
       $cond = static::processTabTpls($cond);
     }
-    $stmt = $pdo->prepare("SELECT $tbl.* FROM $tbl $joins WHERE $cond");
+    $query = "SELECT $tbl.* FROM $tbl $joins WHERE $cond";
 
     foreach ($fieldSet as $k => $v) {
       if (!is_scalar($v) && is_a($v, Parsable::class, true)) {
@@ -766,7 +767,17 @@ abstract class Model extends Obj {
       }
     }
 
-    $stmt->execute($fieldSet);
+    try {
+      $stmt = $pdo->prepare($query);
+      $stmt->execute($fieldSet);
+    } catch (PDOException $e) {
+      DataException::throw(msg: 'query_execution_failed', parent: $e, more: [
+        'claz' => static::class,
+        'error' => $e->getMessage(),
+        'query' => $query,
+        'params' => $fieldSet,
+      ]);
+    }
     $data = $stmt->fetchAll();
 
     if ($data === null) DataException::throw(msg: 'fetch_failure', more: [
