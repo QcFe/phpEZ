@@ -378,6 +378,28 @@ $user->setLast()->save()->toSex()->dto();
 - Session persistence (`toSex()`, `fromSex()`)
 - Easy DTO serialization: define your own `.dto()` / `.fromDto()` methods (see [example/claz/User.php](example/claz/User.php))
 
+#### Unique values among active rows
+
+Use `activeOnly: true` on a model that uses `SoftDelete` to let a new row reuse a key from a deleted row.
+
+```php
+class CalendarOverride extends Model {
+  use SoftDelete;
+
+  #[Unique('event_occurrence', activeOnly: true)]
+  public int $eventID;
+
+  #[Unique('event_occurrence', activeOnly: true)]
+  public DBDateTime $occurrence;
+}
+```
+
+For a single field, use `#[Unique(activeOnly: true)]`. Every field in a composite index must use the same option. The DDL adds one shared virtual column, `_phpez_active_unique`, and appends it to each active-only index. The column is `1` for active rows and `NULL` for deleted rows. Use non-nullable key fields if all active rows must participate in the uniqueness check.
+
+Repeat `#[Unique]` with different index names to include a property in more than one index. Replace the deprecated `#[UniqueMulti('name')]` with `#[Unique('name')]` to keep the same SQL index name and columns.
+
+Restoring a deleted row raises `DuplicateException` if an active row already holds its key. When enabling this option on an existing table, apply a schema migration that adds the virtual column and replaces the old unique index. Use `Model::ddl()` on the concrete model to see the expected definitions.
+
 ### 4. Session Management (sex.php)
 
 Provides a namespaced, type-safe interface to PHP sessions with automatic lazy initialization (prevents "headers already sent" errors). It supports both a global shared instance (via static methods) and custom isolated instances.

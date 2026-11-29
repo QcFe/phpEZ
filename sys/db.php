@@ -5,46 +5,37 @@
  */
 
 /**
- * Attribute to mark a database field as UNIQUE.
- * 
- * Used during DDL generation to add UNIQUE constraint to the column.
+ * Declare a unique index. An unnamed index covers one property. Properties
+ * sharing an explicit index name form a composite index.
+ *
+ * Set activeOnly to limit uniqueness to active rows on a SoftDelete model.
  * 
  * @subpackage db
  * @see Model::ddl()
  */
-#[Attribute(Attribute::TARGET_PROPERTY)]
+#[Attribute(Attribute::TARGET_PROPERTY | Attribute::IS_REPEATABLE)]
 class Unique extends ObjAttribute {
+  public function __construct(public ?string $indexName = null, public bool $activeOnly = false) {
+    if ($indexName === '') {
+      throw new InvalidArgumentException('unique_index_name_empty');
+    }
+  }
 }
 
 /**
- * Attribute to create a composite (multi-column) UNIQUE constraint.
- * 
- * Multiple fields sharing the same $indexName are combined into a single
- * UNIQUE index during DDL generation.
- * 
- * Usage:
- * ```php
- * #[UniqueMulti('idx_user_role')]
- * public int $user_id;
- * #[UniqueMulti('idx_user_role')]
- * public string $role;
- * ```
- * 
+ * Compatibility alias for named unique indexes.
+ *
+ * @deprecated Use #[Unique('index_name')] instead.
  * @subpackage db
  * @see Model::ddl()
  */
 #[Attribute(Attribute::TARGET_PROPERTY)]
-class UniqueMulti extends ObjAttribute {
-  /**
-   * Initialize the composite unique index attribute.
-   * 
-   * @param string $indexName The name of the shared unique index. Must not be empty.
-   * @throws InvalidArgumentException If indexName is empty.
-   */
-  public function __construct(public string $indexName) {
+class UniqueMulti extends Unique {
+  public function __construct(string $indexName, bool $activeOnly = false) {
     if (!$indexName) {
       throw new InvalidArgumentException('unique_multi_index_name_empty');
     }
+    parent::__construct($indexName, $activeOnly);
   }
 }
 
@@ -515,8 +506,14 @@ trait SoftDelete {
         'id' => $this->id(),
       ]);
     }
+    $deletedAt = $this->deleted_at;
     $this->deleted_at = null;
-    return $this->save();
+    try {
+      return $this->save();
+    } catch (DuplicateException $error) {
+      $this->deleted_at = $deletedAt;
+      throw $error;
+    }
   }
 
   /**
@@ -642,6 +639,9 @@ trait SoftDelete {
  * @subpackage db
  */
 abstract class Model extends Obj {
+  /** Name of the generated SQL column shared by active-only unique indexes. */
+  public const ACTIVE_UNIQUE_COLUMN = '_phpez_active_unique';
+
   /**
    * Internal hash of serialized state for dirty tracking.
    * 
@@ -984,16 +984,10 @@ abstract class Model extends Obj {
    * ```
    */
   public static function ddl($force = false): string {
-    /* 7 = ReflectionProperty::{IS_PUBLIC|IS_PROTECTED|IS_PRIVATE} */
-    $fields = (new ReflectionClass(static::class))->getProperties(7);
     $columns = [];
     $indexes = [];
-    $uniqueMulti = [];
-    foreach ($fields as $field) {
-      if ($field->getHooks()) continue;
-
-      $nam = $field->getName();
-      if ($field->isStatic() || str_starts_with($nam, '_')) continue;
+    $uniqueIndexes = static::uniqueIndexes();
+    foreach (static::ddlFields() as $nam => $field) {
       $typ = $field->getType()?->getName();
       $entry = "`$nam`";
       $isPrimary = false;
@@ -1022,7 +1016,7 @@ abstract class Model extends Obj {
         ]);
       }
 
-      if (Unique::of($field)) {
+      if (isset($uniqueIndexes[$nam]) && !$uniqueIndexes[$nam]['named'] && !$uniqueIndexes[$nam]['activeOnly']) {
         $entry .= ' UNIQUE';
       }
 
@@ -1042,14 +1036,20 @@ abstract class Model extends Obj {
       if ($atr = Index::of($field)) {
         $indexes[$atr->name][] = $nam;
       }
-      if ($atr = UniqueMulti::of($field)) {
-        $uniqueMulti[$atr->indexName][] = $nam;
-      }
-      $columns[] = $entry;
+      $columns[$nam] = $entry;
     }
     $columns = array_reverse($columns, true);
-    foreach ($uniqueMulti as $iname => $cols) {
-      $columns[] = "UNIQUE `$iname` (" . implode(', ', $cols) . ')';
+    if (in_array(true, array_column($uniqueIndexes, 'activeOnly'), true)) {
+      $activeColumn = self::ACTIVE_UNIQUE_COLUMN;
+      $columns[] = "`$activeColumn` TINYINT GENERATED ALWAYS AS (CASE WHEN `deleted_at` IS NULL THEN 1 ELSE NULL END) VIRTUAL";
+    }
+    foreach ($uniqueIndexes as $indexName => $index) {
+      if (!$index['named'] && !$index['activeOnly']) {
+        // An unnamed ordinary index is already declared on its column.
+        continue;
+      }
+      $cols = array_map(fn(string $column) => "`$column`", $index['columns']);
+      $columns[] = "UNIQUE `$indexName` (" . implode(', ', $cols) . ')';
     }
     foreach ($indexes as $iname => $cols) {
       $columns[] = "INDEX `$iname` (" . implode(', ', $cols) . ')';
@@ -1061,6 +1061,58 @@ abstract class Model extends Obj {
     $qry[] = implode(",\n", $columns);
     $qry[] = ')';
     return implode(' ', $qry);
+  }
+
+  /** @return array<string, ReflectionProperty> Properties mapped to SQL columns. */
+  private static function ddlFields(): array {
+    $fields = [];
+    foreach ((new ReflectionClass(static::class))->getProperties() as $field) {
+      $name = $field->getName();
+      if (!$field->isStatic() && !$field->getHooks() && !str_starts_with($name, '_')) {
+        $fields[$name] = $field;
+      }
+    }
+    return $fields;
+  }
+
+  /**
+   * Return unique indexes keyed by SQL index name, including generated columns.
+   *
+   * @return array<string, array{columns: list<string>, named: bool, activeOnly: bool}>
+   */
+  public static function uniqueIndexes(): array {
+    $fields = static::ddlFields();
+    $indexes = [];
+    foreach ($fields as $name => $field) {
+      foreach ($field->getAttributes(Unique::class, ReflectionAttribute::IS_INSTANCEOF) as $attribute) {
+        $unique = $attribute->newInstance();
+        $indexName = $unique->indexName ?? $name;
+        $named = $unique->indexName !== null;
+        if ($index = $indexes[$indexName] ?? null) {
+          if (!$named || !$index['named'] || in_array($name, $index['columns'], true)) {
+            throw new LogicException("Duplicate declaration for unique index $indexName on " . static::class);
+          }
+          if ($index['activeOnly'] !== $unique->activeOnly) {
+            throw new LogicException("Inconsistent activeOnly option for $indexName on " . static::class);
+          }
+        }
+        $indexes[$indexName] ??= ['columns' => [], 'named' => $named, 'activeOnly' => $unique->activeOnly];
+        $indexes[$indexName]['columns'][] = $name;
+      }
+    }
+
+    $activeColumn = self::ACTIVE_UNIQUE_COLUMN;
+    foreach ($indexes as $name => $index) {
+      if (!$index['activeOnly']) continue;
+      if (!isset($fields['deleted_at']) || !method_exists(static::class, 'softDeleteFilter')) {
+        throw new LogicException('Active-only unique indexes require SoftDelete on ' . static::class);
+      }
+      if (property_exists(static::class, $activeColumn)) {
+        throw new LogicException("$activeColumn is reserved on " . static::class);
+      }
+      $indexes[$name]['columns'][] = $activeColumn;
+    }
+    return $indexes;
   }
 
   /**

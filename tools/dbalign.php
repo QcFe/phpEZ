@@ -83,6 +83,12 @@ function dbalign_expected_columns(string $class): array {
     $nullable = $name !== 'id' && ($field->getType()?->allowsNull() ?? true) && !NotNull::of($field);
     $out[$name] = ['sqlType' => $sqlType, 'nullable' => $nullable];
   }
+  foreach ($class::uniqueIndexes() as $index) {
+    if ($index['activeOnly']) {
+      $out[Model::ACTIVE_UNIQUE_COLUMN] = ['sqlType' => 'tinyint', 'nullable' => true];
+      break;
+    }
+  }
   return $out;
 }
 
@@ -103,17 +109,13 @@ function dbalign_expected_indexes(string $class): array {
     $name = $field->getName();
     if ($field->isStatic() || str_starts_with($name, '_')) continue;
 
-    if (Unique::of($field)) {
-      $out[$name] = ['unique' => true, 'columns' => [$name]];
-    }
     if ($atr = Index::of($field)) {
-      $out[$atr->name]['unique'] ??= false;
+      $out[$atr->name]['unique'] = false;
       $out[$atr->name]['columns'][] = $name;
     }
-    if ($atr = UniqueMulti::of($field)) {
-      $out[$atr->indexName]['unique'] = true;
-      $out[$atr->indexName]['columns'][] = $name;
-    }
+  }
+  foreach ($class::uniqueIndexes() as $name => $index) {
+    $out[$name] = ['unique' => true, 'columns' => $index['columns']];
   }
   return $out;
 }
@@ -217,7 +219,8 @@ function dbalign_diff(string $class): array {
 
   $actualIdx = dbalign_actual_indexes($class::tbl());
   foreach (dbalign_expected_indexes($class) as $idxName => $idx) {
-    if (!isset($actualIdx[$idxName])) {
+    $actualIndex = $actualIdx[$idxName] ?? null;
+    if ($actualIndex === null) {
       $issues[] = [
         'type' => 'missing_index',
         'table' => $class::tbl(),
@@ -225,6 +228,15 @@ function dbalign_diff(string $class): array {
         'index' => $idxName,
         'unique' => $idx['unique'],
         'columns' => $idx['columns'],
+      ];
+    } elseif ($idx !== $actualIndex && in_array(Model::ACTIVE_UNIQUE_COLUMN, $idx['columns'], true)) {
+      $issues[] = [
+        'type' => 'index_mismatch',
+        'table' => $class::tbl(),
+        'column' => $idx['columns'][0],
+        'index' => $idxName,
+        'expected' => $idx,
+        'actual' => $actualIndex,
       ];
     }
   }
@@ -249,7 +261,7 @@ $APP->get('misalignments', function () {
     return html('<html><body><h1>DB Alignment Report</h1><p>No misalignments found.</p></body></html>');
   }
   $cnt = count($out);
-  // Only these are handled by the 'fix' route; extra_column needs manual/destructive action, missing_table has its own 'create_table' route.
+  // Replacing an existing index or dropping a column requires a manual migration.
   $fixable = ['missing_column', 'type_mismatch', 'nullable_mismatch', 'missing_index'];
   $tbody = implode('', array_map(fn($class, $issues) => implode('', array_map(function ($issue) use ($class, $fixable) {
     $col = $issue['column'] ?? '(whole table)';
