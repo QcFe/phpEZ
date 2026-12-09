@@ -140,7 +140,7 @@ require_once('http.php');
  * - Model (ORM base class)
  * - CachableModel (instance caching trait)
  * - Attributes: Unique, Index, CustomType, NotNull, DbDefault, OnUpdate, Foreign
- * - DBDateTime (MySQL DATETIME serializer)
+ * - DBDate and DBDateTime (MySQL DATE and DATETIME serializers)
  * - Exception types: DataException, DuplicateException
  * 
  * @see Model

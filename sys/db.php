@@ -1004,6 +1004,8 @@ abstract class Model extends Obj {
         $entry .= ' FLOAT';
       } elseif ($typ === 'bool') {
         $entry .= ' TINYINT(1)';
+      } elseif ($typ === DBDate::class) {
+        $entry .= ' DATE';
       } elseif ($typ === DBDateTime::class) {
         $entry .= ' DATETIME';
       } elseif (is_subclass_of($typ, Obj::class) || method_exists($typ, 'marshall')) {
@@ -1288,5 +1290,31 @@ class DBDateTime extends SerializableDateTime {
    */
   protected static function getFormat(): string {
     return 'Y-m-d H:i:s';
+  }
+}
+
+/** Calendar date serialized as YYYY-MM-DD for MySQL DATE columns. */
+class DBDate extends SerializableDateTime {
+  protected static function getFormat(): string {
+    return 'Y-m-d';
+  }
+
+  public function parse(mixed $data): static {
+    if (!is_string($data) || !preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/', $data)) {
+      throw new InvalidArgumentException('Expected a date in YYYY-MM-DD format');
+    }
+
+    $utc = new DateTimeZone('UTC');
+    $date = DateTimeImmutable::createFromFormat('!' . static::getFormat(), $data, $utc);
+    if (!$date || $date->format(static::getFormat()) !== $data) {
+      throw new InvalidArgumentException('Invalid calendar date');
+    }
+
+    $this->setTimezone($utc);
+    return $this->setTimestamp($date->getTimestamp());
+  }
+
+  public static function fromDT(DateTime $dt): static {
+    return static::fromString($dt->format(static::getFormat()));
   }
 }

@@ -75,6 +75,7 @@ function dbalign_expected_columns(string $class): array {
         'string' => 'varchar',
         'float' => 'float',
         'bool' => 'tinyint',
+        DBDate::class => 'date',
         DBDateTime::class => 'datetime',
         default => 'text',
       };
