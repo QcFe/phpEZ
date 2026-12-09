@@ -572,7 +572,7 @@ HTTP routing and API orchestration.
 
 **Provides:**
 
-- `HTTP` enum - HTTP methods (GET, POST, PUT, DELETE, REPORT)
+- `HTTP` enum - HTTP methods (GET, POST, PUT, PATCH, DELETE, REPORT)
 - `HTTPCode` enum - Status codes
 - `Get`, `BoolGet` - Query parameter accessors
 - `Api` - Individual endpoint handler

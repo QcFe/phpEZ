@@ -62,6 +62,7 @@ enum HTTP: string {
   case GET = 'GET';
   case POST = 'POST';
   case PUT = 'PUT';
+  case PATCH = 'PATCH';
   case DELETE = 'DELETE';
   case REPORT = 'REPORT';
 
@@ -648,6 +649,17 @@ class App {
    */
   public function put(string $path, Closure $handler) {
     return $this->add(HTTP::PUT, $path, $handler);
+  }
+
+  /**
+   * Register a PATCH endpoint.
+   *
+   * @param string $path The URL path pattern.
+   * @param Closure $handler The request handler.
+   * @return static Fluent interface for chaining.
+   */
+  public function patch(string $path, Closure $handler) {
+    return $this->add(HTTP::PATCH, $path, $handler);
   }
 
   /**
