@@ -4,6 +4,41 @@
  * @package phpEZ
  */
 
+/** A field and optional direction for a SELECT query's ORDER BY clause. */
+class OrderBy {
+  public readonly ?string $direction;
+
+  public function __construct(public readonly string $field, ?string $direction = null) {
+    if (!preg_match('/\A(?:(?:[a-z_][a-z0-9_]*|\{[a-z_][a-z0-9_]*\})\.)?[a-z_][a-z0-9_]*\z/i', $field)) {
+      throw new InvalidArgumentException('Invalid order field');
+    }
+
+    $this->direction = $direction === null ? null : match (strtoupper(trim($direction))) {
+      'A', 'ASC' => 'ASC',
+      'D', 'DESC' => 'DESC',
+      default => throw new InvalidArgumentException('Order direction must be A, ASC, D, or DESC'),
+    };
+  }
+
+  /** @return list<self> */
+  public static function pairs(string ...$fieldsAndDirections): array {
+    if (count($fieldsAndDirections) % 2 !== 0) {
+      throw new InvalidArgumentException('Each order field must have a direction');
+    }
+
+    $orders = [];
+    foreach (array_chunk($fieldsAndDirections, 2) as [$field, $direction]) {
+      $orders[] = new self($field, $direction);
+    }
+    return $orders;
+  }
+
+  public function sql(): string {
+    $field = '`' . str_replace('.', '`.`', $this->field) . '`';
+    return $this->direction === null ? $field : "$field $this->direction";
+  }
+}
+
 /**
  * Declare a unique index. An unnamed index covers one property. Properties
  * sharing an explicit index name form a composite index.
@@ -557,15 +592,26 @@ trait SoftDelete {
    * @param string $cond The condition to apply.
    * @param array $fieldSet The fields to include in the query.
    * @param string $joins The joins to include in the query.
-   * @param SoftDeleteFilter $filter The soft delete filter to apply.
+   * @param SoftDeleteFilter|list<OrderBy> $filter The soft-delete filter, or the base model's positional ordering argument.
+   * @param list<OrderBy> $orderBy Fields to sort by.
    * @return array The found models.
    */
-  public static function findMany(string $cond = '1=1', array $fieldSet = [], string $joins = '', SoftDeleteFilter $filter = SoftDeleteFilter::EXCLUDE): array {
+  public static function findMany(
+    string $cond = '1=1',
+    array $fieldSet = [],
+    string $joins = '',
+    SoftDeleteFilter|array $filter = SoftDeleteFilter::EXCLUDE,
+    array $orderBy = [],
+  ): array {
+    if (is_array($filter)) {
+      $orderBy = $filter;
+      $filter = SoftDeleteFilter::EXCLUDE;
+    }
     $softDeleteFilter = static::softDeleteFilter($filter);
     if ($softDeleteFilter) {
       $cond = "($cond) AND $softDeleteFilter";
     }
-    return parent::findMany($cond, $fieldSet, $joins);
+    return parent::findMany($cond, $fieldSet, $joins, $orderBy);
   }
 
   /**
@@ -736,13 +782,14 @@ abstract class Model extends Obj {
   /**
    * Find multiple model instances matching a condition.
    * 
-   * Executes a SELECT query with optional WHERE conditions and parameter binding.
-   * Uses prepared statements to prevent SQL injection.
+   * Executes a SELECT query with optional WHERE conditions, ordering, and bound values.
    * 
    * @param string $cond SQL WHERE clause condition. Defaults to '1=1' (all rows).
    *                     Use parameter placeholders like ':fieldname' for binding.
    * @param array $fieldSet Named parameters to bind to the query.
-   *                         Keys must match placeholders in $cond.
+   *                         Keys must match placeholders in the SQL.
+   * @param string $joins Trusted SQL join clause, optionally using {Model} table placeholders.
+   * @param list<OrderBy> $orderBy Fields to sort by, optionally qualified with a {Model} table placeholder.
    * @return static[] Array of model instances, empty if no matches.
    * @throws DataException For query execution failures.
    * 
@@ -752,7 +799,7 @@ abstract class Model extends Obj {
    *   ['role' => 'admin', 'active' => 1]);
    * ```
    */
-  public static function findMany(string $cond = '1=1', array $fieldSet = [], string $joins = ''): array {
+  public static function findMany(string $cond = '1=1', array $fieldSet = [], string $joins = '', array $orderBy = []): array {
     $pdo = Database::get();
     $tbl = static::tbl();
     if ($joins) {
@@ -760,6 +807,10 @@ abstract class Model extends Obj {
       $cond = static::processTabTpls($cond);
     }
     $query = "SELECT $tbl.* FROM $tbl $joins WHERE $cond";
+    if ($orderBy) {
+      $orderFields = array_map(static fn(OrderBy $order) => $order->sql(), $orderBy);
+      $query .= ' ORDER BY ' . static::processTabTpls(implode(', ', $orderFields));
+    }
 
     foreach ($fieldSet as $k => $v) {
       if (!is_scalar($v) && is_a($v, Parsable::class, true)) {

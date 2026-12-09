@@ -353,7 +353,7 @@ $user->name = 'Alice';
 $user->save();  // UPDATE
 
 $user = User::find(42);           // Find by ID
-$users = User::findMany('name LIKE :name', ['name' => 'Alice%']);
+$users = User::findMany('name LIKE :name', ['name' => 'Alice%'], orderBy: OrderBy::pairs('name', 'A', 'id', 'ASC'));
 
 $user->delete();
 
