@@ -32,9 +32,10 @@ $_startup = microtime(true);
  * 
  * @param array|object $out The response data to encode and send as JSON.
  *                          Will have 'success' and 'x-time-ms' fields added by callers.
+ * @param string|null $cacheControl Optional Cache-Control value for successful responses.
  * @return never This function always terminates script execution.
  */
-function final_json(array|object $out) {
+function final_json(array|object $out, ?string $cacheControl = null) {
   static $did_output = false;
   if ($did_output) {
     echo "\nFATAL:" . var_export($out, true);
@@ -42,8 +43,14 @@ function final_json(array|object $out) {
   }
   $did_output = true;
   header('Content-Type: application/json; charset=utf-8');
-  header('Cache-Control: no-store, no-cache, must-revalidate');
-  header('Pragma: no-cache');
+  if ($cacheControl !== null && (http_response_code() === false || (http_response_code() >= 200 && http_response_code() < 300))) {
+    header("Cache-Control: $cacheControl");
+    header_remove('Pragma');
+    header_remove('Expires');
+  } else {
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
+  }
   $out['x-time-ms'] = floor((microtime(true) - glb('_startup')) * 1000000) / 1000;
   echo json_encode($out, JSON_PRETTY_PRINT);
   exit;
@@ -280,6 +287,8 @@ class BoolGet extends Get {
  * @subpackage http
  */
 class Api {
+  private readonly ?string $cacheControl;
+
   /**
    * Create a new API endpoint handler.
    * 
@@ -288,13 +297,48 @@ class Api {
    * @param Closure $handler The callback to execute. Return value is automatically serialized.
    *                         Parameters are auto-injected based on type hints.
    * @param bool $regx Unused flag for future regex support. Default false.
+   * @param string|int|null $cache GET cache policy: null (default), 'no', seconds or duration (s/m/h/d).
    */
   public function __construct(
     public readonly HTTP $method,
     public readonly string $path,
     public readonly Closure $handler,
     public readonly bool $regx = false,
+    string|int|null $cache = null,
   ) {
+    if ($cache !== null && $method !== HTTP::GET) {
+      throw new InvalidArgumentException('Cache policy is only supported for GET endpoints');
+    }
+    $this->cacheControl = self::parseCache($cache);
+  }
+
+  /** Convert a route cache policy to a Cache-Control header value. */
+  private static function parseCache(string|int|null $cache): ?string {
+    if ($cache === null) return null;
+    if ($cache === 'no') return 'no-store, max-age=0, must-revalidate';
+    if (is_string($cache)) {
+      if (!preg_match('/^([0-9]+)([smhd])$/D', $cache, $m)) {
+        throw new InvalidArgumentException('Invalid cache duration');
+      }
+      $factor = match ($m[2]) {
+        's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400,
+      };
+      if ((float)$m[1] >= PHP_INT_MAX || (int)$m[1] > intdiv(PHP_INT_MAX, $factor)) {
+        throw new InvalidArgumentException('Invalid cache duration');
+      }
+      $cache = (int)$m[1] * $factor;
+    }
+    if ($cache < 0) throw new InvalidArgumentException('Invalid cache duration');
+    return 'private, max-age=' . $cache . ($cache === 0 ? ', must-revalidate' : '');
+  }
+
+  private function applyCache(int $status): void {
+    if ($this->cacheControl === null) return;
+    $control = $status >= 200 && $status < 300
+      ? $this->cacheControl : 'no-store, max-age=0, must-revalidate';
+    header("Cache-Control: $control");
+    header_remove('Pragma');
+    header_remove('Expires');
   }
 
   /**
@@ -354,15 +398,17 @@ class Api {
     $out =  ($this->handler)(...$args) ?? null;
 
     if (!$out || is_array($out) || method_exists($out, '__serialize')) {
-      final_json(['success' => true, 'data' => $out]);
+      final_json(['success' => true, 'data' => $out], $this->cacheControl);
     } else if ($out instanceof HTTPCode) {
       http_response_code($out->value); // No Content
+      $this->applyCache($out->value);
       exit;
     } else if ($out instanceof CustomResponse) {
       http_response_code($out->statusCode);
       foreach ($out->headers ?? [] as $k => $v) {
         header("$k: $v");
       }
+      $this->applyCache($out->statusCode);
       $out->stream();
       exit;
     } else {
@@ -609,11 +655,13 @@ class App {
     HTTP $method,
     string $path,
     Closure $handler,
+    string|int|null $cache = null,
   ): static {
     $this->listeners[$method->value][] = new Api(
       method: $method,
       path: $path,
       handler: $handler,
+      cache: $cache,
     );
     return $this;
   }
@@ -634,10 +682,11 @@ class App {
    * 
    * @param string $path The URL path pattern.
    * @param Closure $handler The request handler.
+   * @param string|int|null $cache Browser cache policy; e.g. '2h', 300, 'no', or null (default).
    * @return static Fluent interface for chaining.
    */
-  public function get(string $path, Closure $handler) {
-    return $this->add(HTTP::GET, $path, $handler);
+  public function get(string $path, Closure $handler, string|int|null $cache = null) {
+    return $this->add(HTTP::GET, $path, $handler, cache: $cache);
   }
 
   /**
