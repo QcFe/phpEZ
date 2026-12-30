@@ -572,7 +572,8 @@ HTTP routing and API orchestration.
 
 **Provides:**
 
-- `HTTP` enum - HTTP methods (GET, POST, PUT, PATCH, DELETE, REPORT)
+- `HTTP` enum - HTTP methods (GET, POST, PUT, PATCH, DELETE, REPORT, PROPFIND, HEAD, OPTIONS)
+  - HEAD falls back to the GET handler, OPTIONS is answered with the `Allow` header, and a method the path does not support gets a 405
 - `HTTPCode` enum - Status codes
 - `Get`, `BoolGet` - Query parameter accessors
 - `Api` - Individual endpoint handler

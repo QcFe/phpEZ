@@ -120,7 +120,7 @@ require_once('iface.php');
  * Load the HTTP routing and API framework.
  * 
  * Provides request routing and API orchestration:
- * - HTTP enum (GET, POST, PUT, DELETE, REPORT)
+ * - HTTP enum (GET, POST, PUT, PATCH, DELETE, REPORT, PROPFIND, HEAD, OPTIONS)
  * - HTTPCode enum (200, 404, 500, etc)
  * - Get, BoolGet (query parameter accessors)
  * - Api (individual endpoint handlers)

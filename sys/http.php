@@ -72,15 +72,19 @@ enum HTTP: string {
   case PATCH = 'PATCH';
   case DELETE = 'DELETE';
   case REPORT = 'REPORT';
+  case PROPFIND = 'PROPFIND';
+  case HEAD = 'HEAD';
+  case OPTIONS = 'OPTIONS';
 
   /**
    * Get the HTTP method of the current request.
    * 
    * @return static The HTTP method enum case for the current request.
-   * @throws Never Relies on $_SERVER['REQUEST_METHOD'] which is always set.
+   * @throws HTTPException 405 if the method is not one of the enum cases.
    */
   public static function method(): static {
-    return static::from($_SERVER['REQUEST_METHOD']);
+    return static::tryFrom($_SERVER['REQUEST_METHOD'])
+      ?? HTTPException::throw(405, 'method_not_allowed');
   }
 
   /**
@@ -259,7 +263,7 @@ class BoolGet extends Get {
  * - `int` / `string`: Extracted from URL path pattern matches (e.g., `{id:i}`, `{slug:s}`)
  * - `Obj` subclasses: Deserialized from request body (JSON)
  * - `BoolGet` / `Get`: Automatically instantiated for GET parameter access
- * - `DOMDocument`: Parsed from raw XML request body
+ * - `DOMDocument`: Parsed from raw XML request body (400 if malformed or missing; `?DOMDocument` accepts an empty body)
  * - `string` (body): Raw request body as string
  * - `array` (body): JSON decoded request body as array
  * 
@@ -376,8 +380,14 @@ class Api {
         $raw = file_get_contents('php://input');
         if ($raw) {
           $dom = new DOMDocument();
-          $dom->loadXML($raw);
+          $previous = libxml_use_internal_errors(true);
+          $valid = $dom->loadXML($raw, LIBXML_NONET);
+          libxml_clear_errors();
+          libxml_use_internal_errors($previous);
+          if (!$valid) HTTPException::throw(400, 'invalid_dom_input', more: ['param' => $nam]);
           $args[$nam] = $dom;
+        } else if ($param->allowsNull()) {
+          $args[$nam] = null;
         } else {
           HTTPException::throw(400, 'missing_dom_input', more: [
             'param' => $nam,
@@ -619,25 +629,60 @@ class App {
    * 2. Test each listener's path pattern against the incoming path
    * 3. Extract path parameters if the pattern includes them
    * 4. Execute the first matching handler
-   * 5. If no handler matches, throw NotFoundException
+   * 5. If the path only exists for other methods, answer OPTIONS with an `Allow`
+   *    header and refuse anything else with 405
+   * 6. If no handler matches, throw NotFoundException
+   * 
+   * HEAD requests fall back to the GET handler: PHP discards the body.
    * 
    * @param string $path The request path (typically from URL parsing).
    * @return never Always terminates execution via Api::run() or NotFoundException.
-   * @throws NotFoundException If no endpoint matches the request path and method.
+   * @throws NotFoundException If no endpoint matches the request path.
+   * @throws HTTPException 405 if the path does not support the request method.
    */
   public function run(string $path): never {
-    $method = HTTP::method()->value;
+    // Not HTTP::method(): unlisted methods must reach the 404/405 choice below.
+    $method = $_SERVER['REQUEST_METHOD'];
     $listeners = $this->listeners[$method] ?? [];
+    if ($method === HTTP::HEAD->value) {
+      $listeners = array_merge($listeners, $this->listeners[HTTP::GET->value] ?? []);
+    }
     foreach ($listeners as $lst) {
       $matches = [];
       if ($lst->match($path, $matches)) {
         $lst->run($matches);
       }
     }
+
+    $allowed = $this->allowedMethods($path);
+    if ($allowed) {
+      header('Allow: ' . implode(', ', $allowed));
+      if ($method === HTTP::OPTIONS->value) {
+        http_response_code(200);
+        header('Content-Length: 0');
+        exit;
+      }
+      HTTPException::throw(405, 'method_not_allowed', more: [
+        'path' => $path,
+        'method' => $method,
+      ]);
+    }
     NotFoundException::throw(more: [
       'path' => $path,
       'method' => $method,
     ]);
+  }
+
+  /** @return list<string> Methods available on the path, or an empty list if no endpoint matches it. */
+  private function allowedMethods(string $path): array {
+    $methods = [];
+    foreach ($this->listeners as $method => $listeners) {
+      if (array_any($listeners, fn(Api $lst) => $lst->match($path))) $methods[] = $method;
+    }
+    if (!$methods) return [];
+    if (in_array(HTTP::GET->value, $methods, true)) $methods[] = HTTP::HEAD->value;
+    $methods[] = HTTP::OPTIONS->value;
+    return array_values(array_unique($methods));
   }
 
   /**
@@ -731,6 +776,17 @@ class App {
    */
   public function report(string $path, Closure $handler) {
     return $this->add(HTTP::REPORT, $path, $handler);
+  }
+
+  /**
+   * Register a PROPFIND (WebDAV) endpoint.
+   * 
+   * @param string $path The URL path pattern.
+   * @param Closure $handler The request handler.
+   * @return static Fluent interface for chaining.
+   */
+  public function propfind(string $path, Closure $handler) {
+    return $this->add(HTTP::PROPFIND, $path, $handler);
   }
 
   /**
